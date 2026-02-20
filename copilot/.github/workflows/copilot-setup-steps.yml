@@ -1,0 +1,60 @@
+name: "Copilot Setup Steps"
+
+# Configures the development environment for the GitHub Copilot coding agent.
+# This workflow runs BEFORE Copilot starts working on an assigned issue.
+# It is ONLY used by the coding agent — it does not affect PR review or Chat.
+#
+# Must exist on the default branch to take effect.
+# See: https://docs.github.com/en/copilot/customizing-copilot/customizing-the-development-environment-for-copilot-coding-agent
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+  pull_request:
+    paths:
+      - .github/workflows/copilot-setup-steps.yml
+
+jobs:
+  # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.
+  copilot-setup-steps:
+    # TODO: Replace with your runner label. Use a GitHub Larger Runner for
+    # better performance, or `ubuntu-latest` for basic testing.
+    # See the README for Larger Runner setup instructions.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # --- Python setup (example) ---
+      # TODO: Adjust the Python version and install command for your project.
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip3 install '.[dev]'
+
+      # --- Node.js setup (example) ---
+      # TODO: Remove this section if your project doesn't use Node.js.
+      # Adjust the version and cache-dependency-path as needed.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      # --- Pre-commit hooks ---
+      # Ensures Copilot's commits go through the same quality checks as human commits.
+      - name: Install pre-commit hooks
+        run: pre-commit install
