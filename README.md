@@ -2,54 +2,93 @@
 
 Automated bug fix workflows for GitHub repositories using **GitHub Copilot Coding Agent** and **Claude Code** (via Anthropic's GitHub App). Each tool is independent -- adopt one or both.
 
-Both tools follow the same pattern: a team member files a bug report issue, checks a box to send it to AI, and the AI analyzes the codebase, implements a fix, and opens a pull request for human review.
+Both tools follow the same pattern: a team member files a bug report issue, triggers AI analysis, and the AI investigates the codebase, implements a fix, and opens a pull request for human review.
 
 ## How It Works
 
+### Claude Code: Plan-Then-Fix Pipeline
+
 ```
-Bug report filed ──> Checkbox checked (or Copilot assigned) ──> AI analyzes issue
-                                              │
-                                    ┌─────────┴─────────┐
-                                    │                     │
-                              Copilot Agent         Claude Code
-                              (GitHub-native)       (Anthropic App)
-                                    │                     │
-                                    └─────────┬───────────┘
-                                              │
-                                     Branch created, fix
-                                     implemented, PR opened
-                                              │
-                                     Human reviews & merges
+Bug report filed ──> "Generate AI plan" checkbox checked
+                              │
+                     Claude analyzes codebase,
+                     writes investigation plan
+                              │
+                     Plan appended to issue
+                     description for review
+                              │
+                     Human reviews / edits plan
+                              │
+                     "Proceed with AI fix" checkbox checked
+                              │
+                     Claude implements fix
+                     following the approved plan
+                              │
+                     Branch created, PR opened
+                              │
+                     Human reviews & merges
+```
+
+### Copilot Coding Agent
+
+```
+Bug report filed ──> Issue assigned to Copilot ──> AI analyzes issue
+                                                        │
+                                               Branch created, fix
+                                               implemented, PR opened
+                                                        │
+                                               Human reviews & merges
+```
+
+### PR Follow-up Fixes (Claude)
+
+```
+Reviewer tests PR locally ──> Posts /claude-fix comment ──> Claude reads feedback
+                                                                    │
+                                                           Implements follow-up fix,
+                                                           pushes to existing PR branch
+                                                                    │
+                                                           Reviewer re-reviews changes
 ```
 
 ## Repository Structure
 
 ```
 ai-tools/
-├── README.md                              # You are here
-├── copilot/                               # GitHub Copilot Coding Agent
+├── README.md                                    # You are here
+├── copilot/                                     # GitHub Copilot Coding Agent
 │   └── .github/
-│       ├── copilot-instructions.md        # Shared Copilot context
+│       ├── copilot-instructions.md              # Shared Copilot context
 │       ├── instructions/
-│       │   ├── coding-agent.instructions.md   # Agent-specific guidance
-│       │   └── code-review.instructions.md    # PR review guidance
+│       │   ├── coding-agent.instructions.md     # Agent-specific guidance
+│       │   └── code-review.instructions.md      # PR review guidance
 │       ├── workflows/
-│       │   └── copilot-setup-steps.yml    # Environment setup workflow
+│       │   └── copilot-setup-steps.yml          # Environment setup workflow
 │       └── ISSUE_TEMPLATE/
-│           └── bug_report.md              # Bug template with AI checkbox
-└── claude/                                # Claude Code (Anthropic)
-    ├── CLAUDE.md                          # Example project context file
+│           └── bug_report.md                    # Bug template (Copilot)
+└── claude/                                      # Claude Code (Anthropic)
+    ├── CLAUDE.md                                # Example project context file
     ├── .claude/
     │   └── skills/
-    │       └── bug-fix/
-    │           └── SKILL.md               # Bug investigation skill
+    │       ├── bug-fix/
+    │       │   └── SKILL.md                     # Bug investigation skill
+    │       ├── api-patterns/
+    │       │   └── SKILL.md                     # API endpoint patterns
+    │       ├── react-patterns/
+    │       │   └── SKILL.md                     # React component patterns
+    │       ├── database-patterns/
+    │       │   └── SKILL.md                     # Database/migration patterns
+    │       └── testing-patterns/
+    │           └── SKILL.md                     # Testing patterns
     └── .github/
         ├── workflows/
-        │   └── claude-bug-fix.yml         # Bug fix workflow
+        │   ├── claude-bug-plan.yml              # Planning workflow (phase 1)
+        │   ├── claude-bug-fix.yml               # Fix workflow (phase 2)
+        │   └── claude-pr-followup.yml           # PR follow-up workflow
         ├── scripts/
-        │   └── send-pr-review-alert.sh    # Slack notification (optional)
+        │   └── send-pr-review-alert.sh          # Slack notification (optional)
         └── ISSUE_TEMPLATE/
-            └── bug_report.md              # Bug template with AI checkbox
+            └── bug_report.md                    # Bug template with AI plan checkbox
 ```
 
 ## Prerequisites
@@ -150,24 +189,39 @@ Create these labels in your repository (Settings > Labels):
 
 | Label | Color | Description |
 |-------|-------|-------------|
-| `ai-processing` | Yellow (`#FBCA04`) | AI is currently working on this issue |
+| `ai-planning` | Yellow (`#FBCA04`) | AI is currently generating a plan |
+| `ai-plan-ready` | Purple (`#6F42C1`) | Plan is ready for human review |
+| `ai-processing` | Yellow (`#FBCA04`) | AI is currently implementing the fix |
 | `ai-resolved` | Green (`#0E8A16`) | AI has created a PR for this issue |
 | `ai-failed` | Red (`#D93F0B`) | AI was unable to resolve this issue |
 | `ai-needs-info` | Blue (`#0075CA`) | AI needs clarification before proceeding |
+| `ai-follow-up-processing` | Yellow (`#FBCA04`) | AI is processing a PR follow-up fix |
 
 ### 4. Copy files into your repository
 
 ```bash
-# Workflow, script, and issue template
+# Workflows, script, and issue template
 cp -r claude/.github/* <your-repo>/.github/
 
 # Claude project context
 cp claude/CLAUDE.md <your-repo>/CLAUDE.md
 
-# Claude skill
-mkdir -p <your-repo>/.claude/skills/bug-fix
-cp claude/.claude/skills/bug-fix/SKILL.md <your-repo>/.claude/skills/bug-fix/SKILL.md
+# Claude skills (all 5)
+cp -r claude/.claude <your-repo>/.claude
 ```
+
+Your repo should now have:
+- `.github/workflows/claude-bug-plan.yml` (planning phase)
+- `.github/workflows/claude-bug-fix.yml` (implementation phase)
+- `.github/workflows/claude-pr-followup.yml` (PR follow-up fixes)
+- `.github/ISSUE_TEMPLATE/bug_report.md`
+- `.github/scripts/send-pr-review-alert.sh`
+- `CLAUDE.md`
+- `.claude/skills/bug-fix/SKILL.md`
+- `.claude/skills/api-patterns/SKILL.md`
+- `.claude/skills/react-patterns/SKILL.md`
+- `.claude/skills/database-patterns/SKILL.md`
+- `.claude/skills/testing-patterns/SKILL.md`
 
 ### 5. Customize the files
 
@@ -181,24 +235,86 @@ cp claude/.claude/skills/bug-fix/SKILL.md <your-repo>/.claude/skills/bug-fix/SKI
 - Add your Security Checklist patterns
 - Document Common Bug Patterns and Key Conventions
 
-**`.github/workflows/claude-bug-fix.yml`**:
+**`.claude/skills/api-patterns/SKILL.md`** -- API endpoint patterns:
+- Replace example paths with your actual route, schema, and CRUD directories
+- Add your authentication and authorization patterns
+- Document your registration checklist
+
+**`.claude/skills/react-patterns/SKILL.md`** -- React component patterns:
+- Replace feature module structure with your actual directory layout
+- Add your project's component, hook, and API client patterns
+- The useEffect guidelines and anti-patterns are ready to use
+
+**`.claude/skills/database-patterns/SKILL.md`** -- Database and migration patterns:
+- Replace example paths with your actual model directory
+- Add your key tables and their purposes
+- Update migration commands to match your setup
+
+**`.claude/skills/testing-patterns/SKILL.md`** -- Testing patterns:
+- Replace test directory layout with your actual structure
+- Add your test fixtures and markers
+- Update test commands
+
+**Workflow files** (`claude-bug-plan.yml`, `claude-bug-fix.yml`, `claude-pr-followup.yml`):
 - Update the `runs-on` value to your runner label (or keep `ubuntu-latest`)
 - Update the `ref: main` line to your default/development branch name
 - Adjust the Python/Node setup steps to match your toolchain
 
-### 6. Use it
+### 6. Use it: Plan-then-fix pipeline
 
 1. Create a new issue using the "Bug Report" template
 2. Fill in the bug details thoroughly
-3. Check the "Send this bug to the AI to resolve now" checkbox
-4. The workflow triggers automatically -- Claude will:
-   - Add the `ai-processing` label
-   - Post a comment acknowledging the issue
-   - Analyze the bug and implement a fix
-   - Open a PR and label the issue `ai-resolved`
+3. Check the **"Generate AI plan for this bug"** checkbox
+4. The planning workflow triggers automatically -- Claude will:
+   - Add the `ai-planning` label
+   - Investigate the codebase and trace the root cause
+   - Append an investigation plan to the issue description
+   - Add a "Proceed with AI fix" checkbox below the plan
+   - Label the issue `ai-plan-ready`
+5. **Review the plan** in the issue description. You can edit it directly if needed.
+6. When satisfied, check the **"Proceed with AI fix"** checkbox
+7. The fix workflow triggers -- Claude will:
+   - Follow the approved plan as its implementation guide
+   - Implement the fix and open a PR
+   - Label the issue `ai-resolved`
    - Send a Slack notification (if configured)
-5. If Claude can't resolve it, the issue gets labeled `ai-failed` with a link to the workflow run
-6. If Claude needs more info, it posts questions and labels the issue `ai-needs-info`
+8. If Claude can't resolve it, the issue gets labeled `ai-failed` with a link to the workflow run
+9. If Claude needs more info, it posts questions and labels the issue `ai-needs-info`
+
+### 7. Use it: PR follow-up fixes
+
+After the initial fix PR is open and you've tested it locally:
+
+1. Post a comment on the PR starting with `/claude-fix` followed by what needs to change:
+   ```
+   /claude-fix The validation is still allowing empty strings.
+   Please add a trim() check before the length validation.
+   ```
+2. Claude will:
+   - React to your comment with a rocket emoji
+   - Add the `ai-follow-up-processing` label
+   - Post a comment with a link to the workflow run
+   - Read the PR diff and your fix request
+   - Implement the changes and push to the existing PR branch
+3. Review the updated PR
+
+You can post multiple `/claude-fix` comments as needed. Each one triggers a new follow-up run.
+
+## Skills: Giving Claude Better Context
+
+Skills are markdown files that provide Claude with detailed knowledge about your codebase patterns. Each skill focuses on a specific area and includes examples, anti-patterns, and conventions.
+
+The workflows instruct Claude to read **all skill files** before starting work, giving it comprehensive context about your project's patterns and conventions.
+
+| Skill | Purpose | Key sections |
+|-------|---------|-------------|
+| `bug-fix` | Investigation and debugging | Where to look, security checklist, common anti-patterns |
+| `api-patterns` | API endpoint development | Router structure, schemas, CRUD ops, auth patterns |
+| `react-patterns` | React frontend development | Components, hooks, queries, useEffect guidelines |
+| `database-patterns` | Database and migrations | ORM models, migration workflow, common queries |
+| `testing-patterns` | Test writing and debugging | Test structure, fixtures, markers, E2E patterns |
+
+To add a new skill, create a directory under `.claude/skills/<name>/` with a `SKILL.md` file following the same frontmatter format, then add a reference to it in the workflow prompts.
 
 ## Example Stack Assumptions
 
@@ -221,14 +337,19 @@ If your stack differs, update the environment setup steps in the workflow files 
 | `coding-agent.instructions.md` | Coding agent behavior | File paths, security rules, conventions |
 | `code-review.instructions.md` | PR review behavior | Domain-specific review checks |
 | `CLAUDE.md` | Claude's project understanding | Setup commands, architecture, conventions |
-| `SKILL.md` | Bug investigation patterns | File paths, security rules, anti-patterns |
+| `bug-fix/SKILL.md` | Bug investigation patterns | File paths, security rules, anti-patterns |
+| `api-patterns/SKILL.md` | API development patterns | Routes, schemas, CRUD, auth |
+| `react-patterns/SKILL.md` | Frontend patterns | Components, hooks, queries, useEffect |
+| `database-patterns/SKILL.md` | Database patterns | Models, migrations, queries |
+| `testing-patterns/SKILL.md` | Testing patterns | Test structure, fixtures, commands |
 
 ### Tips for effective instructions
 
 - **Be specific about file paths.** AI agents navigate your codebase by reading files. Telling them exactly where to look (e.g., `backend/api/routes/` for route handlers) saves significant time.
 - **Document security patterns.** Both tools will follow security rules if you spell them out. List the authorization checks, input validation, and data handling patterns that must be preserved.
 - **List what's automated.** If you have linters, formatters, or CI checks, tell the AI so it doesn't waste time duplicating those checks or commenting on formatting in reviews.
-- **Keep it current.** Update these files when your project structure or conventions change. Outdated instructions lead to incorrect fixes.
+- **Keep skills current.** Update skill files when your project structure or conventions change. Outdated instructions lead to incorrect fixes.
+- **Edit the plan before proceeding.** The plan-then-fix pipeline lets you course-correct before any code is written. Use this to add context, remove incorrect assumptions, or adjust the approach.
 
 ## GitHub Larger Runners Setup
 
@@ -263,10 +384,11 @@ Using `ubuntu-latest` works for smaller projects or testing but may hit time or 
 
 ## Using Both Tools Together
 
-You can use Copilot and Claude on the same repository. They share the same issue template and checkbox trigger, but operate independently:
+You can use Copilot and Claude on the same repository. They use separate issue templates and trigger mechanisms, so they operate independently:
 
-- **Copilot Coding Agent**: Triggered by assigning an issue to Copilot, or when configured to auto-pick up issues.
-- **Claude Code**: Triggered automatically by the `claude-bug-fix.yml` workflow when the checkbox is checked.
+- **Copilot Coding Agent**: Triggered by assigning an issue to Copilot.
+- **Claude Code**: Triggered by the "Generate AI plan" checkbox in the Claude bug report template, followed by the "Proceed with AI fix" checkbox after plan review.
+- **Claude PR Follow-up**: Triggered by `/claude-fix` comments on any PR.
 
 To avoid both tools working on the same issue simultaneously, you can:
 - Use Copilot for some issues and Claude for others by only checking the checkbox for Claude-targeted issues, and only assigning Copilot for Copilot-targeted issues

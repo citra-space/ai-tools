@@ -39,12 +39,8 @@ If applicable, add screenshots to help explain your problem or clear this sectio
 ## Additional context
 Add any other context about the problem here.
 
-## 🤖 Send To AI To Resolve
+## AI Bug Fix
 
-Want AI to give this bug a try? Checking this box will tell the AI that this issue is ready for it to address. It will evaluate and post a PR for you to review and merge.
+Check this box when the bug report is complete and ready for AI analysis. The AI will generate a plan for your review before making any code changes.
 
-⚠️ 🚧🚧🚧🚧 **CAUTION** 🚧🚧🚧🚧 ⚠️
-
-_**Don't**_ check this box until this ticket is ready.
-
-- [ ] Send this bug to the AI to resolve now.
+- [ ] Generate AI plan for this bug.

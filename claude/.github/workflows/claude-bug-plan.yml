@@ -1,0 +1,337 @@
+name: Claude Bug Plan
+
+# Generates an AI investigation plan for bug reports before implementation begins.
+# Triggered when the "Generate AI plan" checkbox is checked in the issue body.
+# The plan is appended to the issue description for human review, along with a
+# "Proceed with AI fix" checkbox that triggers the fix workflow (claude-bug-fix.yml).
+#
+# Prerequisites (same as claude-bug-fix.yml):
+#   1. Install the Claude GitHub App: https://github.com/apps/claude
+#   2. Add ANTHROPIC_API_KEY secret: Repository Settings -> Secrets -> Actions
+#   3. Create GitHub labels: ai-planning, ai-plan-ready
+#      - ai-planning (yellow): AI is currently generating a plan
+#      - ai-plan-ready (purple): Plan is ready for human review
+
+on:
+  issues:
+    types: [opened, edited]
+
+jobs:
+  claude-bug-plan:
+    if: |
+      (github.event.issue.author_association == 'OWNER' ||
+       github.event.issue.author_association == 'MEMBER' ||
+       github.event.issue.author_association == 'COLLABORATOR' ||
+       github.event.issue.author_association == 'CONTRIBUTOR') &&
+      contains(github.event.issue.body, '- [x] Generate AI plan for this bug.') &&
+      !contains(github.event.issue.labels.*.name, 'ai-planning') &&
+      !contains(github.event.issue.labels.*.name, 'ai-plan-ready') &&
+      !contains(github.event.issue.labels.*.name, 'ai-processing') &&
+      !contains(github.event.issue.labels.*.name, 'ai-resolved')
+    # TODO: Replace with your runner label. Use a GitHub Larger Runner for
+    # better performance (e.g., 4-core, 16GB RAM), or `ubuntu-latest` for basic testing.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: claude-bug-plan-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Setup labels and notify issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            for (const label of ['ai-failed', 'ai-needs-info']) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  name: label,
+                });
+              } catch (e) { /* label may not exist */ }
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['ai-planning'],
+            });
+
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: `🤖 Analyzing this bug report and generating an investigation plan. [View progress](${runUrl})\n\n` +
+                'A plan will be added to the issue description for review. Once approved, ' +
+                'check the "Proceed with AI fix" checkbox to begin implementation.\n\n' +
+                '_Please do not toggle checkboxes while planning is in progress._',
+            });
+
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          # TODO: Replace 'main' with your default/development branch name.
+          ref: main
+          fetch-depth: 1
+
+      # --- Environment setup ---
+      # TODO: Customize these steps for your project's language and toolchain.
+      # The example below assumes Python + Node.js with pre-commit hooks.
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip3 install '.[dev]'
+
+      # TODO: Remove the Node.js steps if your project doesn't use Node.js.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Run Claude Code for planning
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            You are analyzing a bug report to create an investigation plan. Do NOT make any source code changes.
+
+            **Issue #${{ github.event.issue.number }}**: ${{ github.event.issue.title }}
+
+            ${{ github.event.issue.body }}
+
+            Instructions:
+            1. Before planning, evaluate the bug report:
+               - Does it describe the bug clearly enough to identify the affected area?
+               - Are there reproduction steps or enough context?
+               - If the issue is too vague or you have blocking questions:
+                 a. Post a comment: gh issue comment ${{ github.event.issue.number }} --body "your questions here"
+                 b. Add a label: gh issue edit ${{ github.event.issue.number }} --add-label "ai-needs-info"
+                 c. Exit immediately without producing a plan
+               - Only proceed if you can identify the problem area.
+
+            2. Read ALL skill files for comprehensive codebase knowledge:
+               - `.claude/skills/bug-fix/SKILL.md` (investigation patterns and debugging guidance)
+               - `.claude/skills/api-patterns/SKILL.md` (API endpoint and CRUD patterns)
+               - `.claude/skills/react-patterns/SKILL.md` (React component and hook patterns)
+               - `.claude/skills/database-patterns/SKILL.md` (database model and migration patterns)
+               - `.claude/skills/testing-patterns/SKILL.md` (test structure and patterns)
+
+            3. Investigate the codebase to find the root cause. Trace through the relevant code paths.
+
+            4. Write your plan to a file at `${{ github.workspace }}/.ai-plan-output.md` using this exact format:
+
+               ### Root Cause
+               [Explain what is causing the bug and why]
+
+               ### Affected Files
+               [List each file that needs changes with a brief note on what changes are needed]
+
+               ### Proposed Fix
+               [Step-by-step approach to fixing the bug]
+
+               ### Testing Strategy
+               [How to verify the fix -- existing tests to run, new tests to add]
+
+               ### Applicable Patterns
+               [Which skill patterns apply and any anti-patterns to avoid]
+
+            Do NOT create branches, commits, or PRs. Do NOT modify any source code files.
+            Only investigate and write the plan file.
+          show_full_output: true
+          claude_args: |
+            --model claude-opus-4-6
+            --max-turns 15
+            --allowedTools "Bash,Read,Write,Glob,Grep,WebFetch,WebSearch,TodoWrite"
+
+      - name: Process plan results
+        if: steps.claude.outcome == 'success' && !cancelled()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const planPath = `${process.env.GITHUB_WORKSPACE}/.ai-plan-output.md`;
+
+            const issue = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const labels = (issue.data.labels || []).map(l => l.name);
+
+            // Claude flagged needs-info: clean up and exit
+            if (labels.includes('ai-needs-info')) {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  name: 'ai-planning',
+                });
+              } catch (e) { /* label may not exist */ }
+
+              const originalBody = issue.data.body || '';
+              const updatedBody = originalBody.replace(
+                '- [x] Generate AI plan for this bug.',
+                '- [ ] Generate AI plan for this bug.',
+              );
+              if (updatedBody !== originalBody) {
+                await github.rest.issues.update({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  body: updatedBody,
+                });
+              }
+
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: '🤖 The AI needs more information before it can plan a fix. ' +
+                  'Please review the questions posted above, add the requested details, ' +
+                  'then re-check the "Generate AI plan" checkbox to try again.',
+              });
+              return;
+            }
+
+            // Read the plan file
+            let planContent;
+            try {
+              planContent = fs.readFileSync(planPath, 'utf8').trim();
+            } catch (e) {
+              core.setFailed(`Plan file not found at ${planPath}. Claude may not have produced a plan.`);
+              return;
+            }
+
+            if (!planContent) {
+              core.setFailed('Plan file is empty');
+              return;
+            }
+
+            // Replace the "AI Bug Fix" section with the plan and proceed checkbox
+            const originalBody = issue.data.body || '';
+            const planSection =
+              `---\n\n## 🤖 AI Plan\n\n${planContent}\n\n` +
+              `## Proceed With Fix\n\n` +
+              `Review the plan above. Edit it directly if needed, then check the box below to start implementation.\n\n` +
+              `- [ ] Proceed with AI fix.\n`;
+
+            const sectionIdx = originalBody.indexOf('## AI Bug Fix');
+            let updatedBody;
+            if (sectionIdx !== -1) {
+              const nextSectionIdx = originalBody.indexOf('\n## ', sectionIdx + '## AI Bug Fix'.length);
+              const beforeSection = originalBody.substring(0, sectionIdx);
+              const afterSection = nextSectionIdx !== -1 ? originalBody.substring(nextSectionIdx) : '';
+              updatedBody = beforeSection + planSection + afterSection;
+            } else {
+              updatedBody = originalBody + '\n\n' + planSection;
+            }
+
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: updatedBody,
+            });
+
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'ai-planning',
+              });
+            } catch (e) { /* label may not exist */ }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['ai-plan-ready'],
+            });
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: '🤖 Investigation plan is ready for review.\n\n' +
+                'The plan has been added to the issue description above. ' +
+                'You can edit the plan section directly if needed.\n\n' +
+                'When ready, check the **"Proceed with AI fix"** checkbox ' +
+                'in the issue description to begin implementation.',
+            });
+
+      - name: Handle failure or cancellation
+        if: always() && steps.claude.outcome != 'success'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                name: 'ai-planning',
+              });
+            } catch (e) { /* label may not exist */ }
+
+            const issue = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const originalBody = issue.data.body || '';
+            const updatedBody = originalBody.replace(
+              '- [x] Generate AI plan for this bug.',
+              '- [ ] Generate AI plan for this bug.',
+            );
+            if (updatedBody !== originalBody) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: updatedBody,
+              });
+            }
+
+            const labels = (issue.data.labels || []).map(l => l.name);
+            const needsInfo = labels.includes('ai-needs-info');
+
+            if (!needsInfo) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                labels: ['ai-failed'],
+              });
+
+              const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: `⚠️ The AI was unable to generate a plan for this bug. ` +
+                  `Please review the [workflow run](${runUrl}) for details.\n\n` +
+                  'To retry, add more context and re-check the "Generate AI plan" checkbox.',
+              });
+            }
