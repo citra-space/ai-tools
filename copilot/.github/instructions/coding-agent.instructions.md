@@ -49,6 +49,9 @@ Preserve (or add) these patterns when making changes:
 ### Frontend
 - Missing loading/error states in components
 - Using `any` type instead of proper interfaces
+- Creating barrel `index.ts` files that re-export from other files -- this defeats code-splitting and lazy loading; import directly from source files instead
+- Using raw `useEffect` for data fetching, derived state, or event handling -- use TanStack Query for API data, compute derived state inline or with `useMemo`, use event handlers for user interactions
+- Inline `useEffect` that should be extracted to a custom hook -- when `useEffect` is necessary (subscriptions, external system sync), extract it into a named custom hook
 
 ### Database
 - Model changes without a corresponding migration

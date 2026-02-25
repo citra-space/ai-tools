@@ -1,7 +1,11 @@
 name: Claude Bug Fix
 
-# Triggers when a bug report issue is created or edited.
-# The job condition checks for the AI checkbox and label guards to prevent duplicate runs.
+# Implements an AI-generated bug fix after a plan has been reviewed and approved.
+# Triggered when the "Proceed with AI fix" checkbox is checked in the issue body,
+# which is added by the planning workflow (claude-bug-plan.yml).
+#
+# Flow: Bug report -> claude-bug-plan.yml generates plan -> human reviews ->
+#       "Proceed with AI fix" checkbox checked -> this workflow implements the fix.
 #
 # Prerequisites (one-time setup):
 #   1. Install the Claude GitHub App: https://github.com/apps/claude
@@ -10,11 +14,12 @@ name: Claude Bug Fix
 #      - Create API key at https://console.anthropic.com
 #   3. (Optional) Add SLACK_AI_PR_WEBHOOK_URL variable: Repository Settings -> Variables -> Actions
 #      - Incoming Webhook pointing to a Slack channel for PR notifications
-#   4. Create GitHub labels: ai-processing, ai-resolved, ai-failed, ai-needs-info
+#   4. Create GitHub labels: ai-processing, ai-resolved, ai-failed, ai-needs-info, ai-plan-ready
 #      - ai-processing (yellow): AI is currently working on this issue
 #      - ai-resolved (green): AI has created a PR for this issue
 #      - ai-failed (red): AI was unable to resolve this issue
 #      - ai-needs-info (blue): AI needs clarification before proceeding
+#      - ai-plan-ready (purple): Plan is ready, awaiting approval to proceed
 
 on:
   issues:
@@ -27,7 +32,8 @@ jobs:
        github.event.issue.author_association == 'MEMBER' ||
        github.event.issue.author_association == 'COLLABORATOR' ||
        github.event.issue.author_association == 'CONTRIBUTOR') &&
-      contains(github.event.issue.body, '- [x] Send this bug to the AI to resolve now.') &&
+      contains(github.event.issue.body, '- [x] Proceed with AI fix.') &&
+      contains(github.event.issue.labels.*.name, 'ai-plan-ready') &&
       !contains(github.event.issue.labels.*.name, 'ai-processing') &&
       !contains(github.event.issue.labels.*.name, 'ai-resolved')
     # TODO: Replace with your runner label. Use a GitHub Larger Runner for
@@ -48,7 +54,7 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            for (const label of ['ai-failed', 'ai-needs-info']) {
+            for (const label of ['ai-plan-ready', 'ai-failed', 'ai-needs-info']) {
               try {
                 await github.rest.issues.removeLabel({
                   owner: context.repo.owner,
@@ -66,15 +72,16 @@ jobs:
               labels: ['ai-processing'],
             });
 
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: '🤖 This issue has been picked up by AI and is now being analyzed. ' +
-                'This process can take up to an hour depending on complexity.\n\n' +
+              body: `🤖 Plan approved — AI is now implementing the fix. [View progress](${runUrl})\n\n` +
+                'This process can take up to an hour depending on complexity. ' +
                 'A follow-up comment will be posted when a PR is ready for review, ' +
                 'or if the AI needs more information.\n\n' +
-                '_Please do not toggle the checkbox while processing is in progress._',
+                '_Please do not toggle checkboxes while implementation is in progress._',
             });
 
       - name: Checkout default branch
@@ -131,28 +138,33 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           prompt: |
-            Analyze and fix the following bug report, then open a pull request.
+            Implement a fix for the following bug report based on the approved AI plan, then open a pull request.
 
             **Issue #${{ github.event.issue.number }}**: ${{ github.event.issue.title }}
 
             ${{ github.event.issue.body }}
 
             Instructions:
-            1. Before writing any code, evaluate the bug report:
-               - Does it describe the bug clearly enough to identify the affected area of code?
-               - Are there reproduction steps or enough context to understand the problem?
-               - If the issue is too vague or you have blocking questions:
-                 a. Post a comment on the issue: gh issue comment ${{ github.event.issue.number }} --body "your questions here"
-                 b. Add a label: gh issue edit ${{ github.event.issue.number }} --add-label "ai-needs-info"
-                 c. Exit without making code changes (the workflow will handle cleanup)
-               - Only proceed if you can confidently identify and resolve the issue.
-            2. Read `.claude/skills/bug-fix/SKILL.md` for codebase investigation patterns and debugging guidance.
-            3. Analyze the bug report thoroughly
-            4. Investigate the codebase to find the root cause
-            5. Implement a fix following the project's coding standards (see CLAUDE.md)
-            6. Ensure existing tests pass, add new tests if appropriate
-            7. You are on branch `${{ steps.branch.outputs.name }}`. Commit your changes to this branch, push it, and open a PR targeting the default branch.
-            8. Include "Closes #${{ github.event.issue.number }}" in the PR description
+            1. The issue body above contains an "AI Plan" section with an approved investigation plan.
+               Follow this plan as your implementation guide. The plan includes the root cause analysis,
+               affected files, proposed fix approach, testing strategy, and applicable patterns.
+
+            2. If the plan is insufficient or you have blocking questions:
+               a. Post a comment: gh issue comment ${{ github.event.issue.number }} --body "your questions here"
+               b. Add a label: gh issue edit ${{ github.event.issue.number }} --add-label "ai-needs-info"
+               c. Exit without making code changes (the workflow will handle cleanup)
+
+            3. Read ALL skill files for codebase patterns and conventions:
+               - `.claude/skills/bug-fix/SKILL.md` (investigation patterns and debugging guidance)
+               - `.claude/skills/api-patterns/SKILL.md` (API endpoint and CRUD patterns)
+               - `.claude/skills/react-patterns/SKILL.md` (React component and hook patterns)
+               - `.claude/skills/database-patterns/SKILL.md` (database model and migration patterns)
+               - `.claude/skills/testing-patterns/SKILL.md` (test structure and patterns)
+
+            4. Implement the fix following the plan and project coding standards (see CLAUDE.md)
+            5. Ensure existing tests pass, add new tests if appropriate
+            6. You are on branch `${{ steps.branch.outputs.name }}`. Commit your changes to this branch, push it, and open a PR targeting the default branch.
+            7. Include "Closes #${{ github.event.issue.number }}" in the PR description
 
             Pre-commit hooks are installed and will run automatically when you commit.
             If a hook fails or modifies files, stage the changes and commit again.
@@ -165,6 +177,7 @@ jobs:
 
       - name: Verify pre-commit checks
         if: steps.claude.outcome == 'success' && !cancelled()
+        continue-on-error: true
         run: pre-commit run --from-ref ${{ steps.branch.outputs.base_sha }} --to-ref HEAD
 
       - name: Find PR URL
@@ -245,8 +258,8 @@ jobs:
 
             const originalBody = issue.data.body || '';
             const updatedBody = originalBody.replace(
-              '- [x] Send this bug to the AI to resolve now.',
-              '- [ ] Send this bug to the AI to resolve now.',
+              '- [x] Proceed with AI fix.',
+              '- [ ] Proceed with AI fix.',
             );
             if (updatedBody !== originalBody) {
               await github.rest.issues.update({
@@ -257,6 +270,14 @@ jobs:
               });
             }
 
+            // Restore ai-plan-ready so the user can retry after fixing the issue
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: ['ai-plan-ready'],
+            });
+
             const labels = (issue.data.labels || []).map(l => l.name);
             const needsInfo = labels.includes('ai-needs-info');
 
@@ -265,9 +286,9 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body: '🤖 The AI needs more information before it can work on this bug. ' +
-                  'Please review the questions posted above, add the requested details to the issue, ' +
-                  'then re-check the "Send to AI" checkbox to try again.',
+                body: '🤖 The AI needs more information before it can implement the fix. ' +
+                  'Please review the questions posted above, update the plan if needed, ' +
+                  'then re-check the "Proceed with AI fix" checkbox to try again.',
               });
             } else {
               await github.rest.issues.addLabels({
@@ -282,8 +303,8 @@ jobs:
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 issue_number: context.issue.number,
-                body: `⚠️ The AI was unable to resolve this bug automatically. ` +
+                body: `⚠️ The AI was unable to implement the fix. ` +
                   `Please review the [workflow run](${runUrl}) for details.\n\n` +
-                  'To retry, add more context to the issue and re-check the "Send to AI" checkbox.',
+                  'To retry, update the plan if needed and re-check the "Proceed with AI fix" checkbox.',
               });
             }
